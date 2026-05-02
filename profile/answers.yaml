@@ -1,0 +1,58 @@
+# Canned ATS Q&A keyed by canonical question slug.
+#
+# Slug convention: lowercase, hyphenated, action-or-noun-first, no punctuation.
+# resume-tailor and the apply flow look up answers by slug to populate
+# READY.md and (later) auto-fill ATS forms.
+
+answers:
+  visa-status:
+    question: "Do you require visa sponsorship now or in the future?"
+    answer: "No. I am authorized to work in the United States without sponsorship."
+
+  authorized-to-work-us:
+    question: "Are you legally authorized to work in the United States?"
+    answer: "Yes."
+
+  comp-expectation:
+    question: "What are your compensation expectations?"
+    answer: "Targeting approximately $220k base plus equity, but open to a range based on the full package."
+
+  start-date:
+    question: "When could you start?"
+    answer: "I can start within three weeks of accepting an offer."
+
+  notice-period:
+    question: "What is your notice period?"
+    answer: "Two weeks."
+
+  relocation:
+    question: "Are you willing to relocate?"
+    answer: "Not at this time; I am focused on remote-US roles."
+
+  remote-preference:
+    question: "What is your remote/hybrid/onsite preference?"
+    answer: "Strongly prefer remote-US. Open to hybrid in SF Bay Area or NYC."
+
+  years-of-experience:
+    question: "How many years of professional engineering experience do you have?"
+    answer: "Five."
+
+  pronouns:
+    question: "What are your pronouns?"
+    answer: "he/him"
+
+  veteran-status:
+    question: "Are you a protected veteran?"
+    answer: "I prefer not to answer."
+
+  disability-status:
+    question: "Do you have a disability?"
+    answer: "I prefer not to answer."
+
+  ethnicity:
+    question: "What is your race/ethnicity?"
+    answer: "I prefer not to answer."
+
+  gender:
+    question: "What is your gender?"
+    answer: "I prefer not to answer."

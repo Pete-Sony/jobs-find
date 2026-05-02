@@ -1,0 +1,34 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+
+# Runtime data — produced by agents, not source. Skeleton dirs are kept via .gitkeep.
+data/jobs/*
+data/index.json
+data/index.md
+data/tracker.jsonl
+data/events.jsonl
+data/gaps/gap_counts.json
+data/gaps/guides/*
+data/referrals/*
+data/fake_projects/*
+data/digests/*
+data/fetch_errors.jsonl
+data/linkedin_company_ids.json
+data/latest_resume.pdf
+data/latest_ready.md
+data/tui/bridge.sock
+data/tui/sessions.json
+data/tui/sessions/*
+data/tui/bridge.audit.jsonl
+
+# Dossiers are regenerated; only the skeleton dir stays.
+data/company_research/*
+
+# Allow .gitkeep through every glob above
+!**/.gitkeep
+
+# Local secrets
+.env
+*.local

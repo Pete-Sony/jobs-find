@@ -1,0 +1,29 @@
+# Schema:
+#   projects:
+#     - name: <string>            # display title on resume
+#       slug: <string>            # stable identifier; lowercase-hyphenated
+#       summary: <string>         # one-line description
+#       stack: [<string>, ...]    # technologies used
+#       bullets: [<string>, ...]  # 2-4 resume-ready bullets
+#       links:                    # optional
+#         repo: <url>
+#         demo: <url>
+#       fake: <bool>              # true if generated as gap-fill (default false)
+#       fake_plan_path: <path>    # only if fake == true
+
+projects:
+  - name: Sample Streaming Aggregator
+    slug: sample-streaming-aggregator
+    summary: Real-time event aggregation pipeline over Kafka with idempotent sinks.
+    stack:
+      - python
+      - kafka
+      - postgres
+      - docker
+    bullets:
+      - Built a Kafka consumer that aggregates 10k events/sec into Postgres with exactly-once semantics.
+      - Designed a back-pressure scheme using consumer-group lag metrics surfaced to Grafana.
+      - Open-sourced reusable harness; reduced onboarding time for new pipelines from days to hours.
+    links:
+      repo: https://github.com/yourhandle/sample-streaming-aggregator
+    fake: false

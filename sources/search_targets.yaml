@@ -1,0 +1,42 @@
+# Sources scanned by job-scout. Each entry is dispatched to
+# scripts/fetchers/<board>.py.
+#
+# Required fields:
+#   board:    one of {greenhouse, lever, ashby}
+#   company:  human-readable company name (used in jd.md frontmatter + job_id)
+#   slug:     board-specific company slug (URL path component)
+#
+# Optional filters applied after fetch:
+#   keywords:  list of substrings; OR-match against role title (case-insensitive)
+#   locations: list of substrings; OR-match against location field
+
+targets:
+  - board: greenhouse
+    company: Stripe
+    slug: stripe
+    keywords:
+      - backend
+      - infrastructure
+      - platform
+    locations:
+      - remote
+      - san francisco
+      - new york
+
+  - board: lever
+    company: Ramp
+    slug: ramp
+    keywords:
+      - software engineer
+      - backend
+    locations:
+      - remote
+      - new york
+
+  - board: ashby
+    company: Linear
+    slug: linear
+    keywords:
+      - engineer
+    locations:
+      - remote

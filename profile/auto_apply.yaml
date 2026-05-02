@@ -1,0 +1,9 @@
+# v1: DISABLED. Do not flip enabled:true until milestone 12 has been stable for >=2 weeks.
+enabled: false
+auto_threshold: 80
+require_no_fake_projects: true
+require_no_gaps: false
+daily_cap: 5
+dry_run: true
+companies: []
+default_mode: manual

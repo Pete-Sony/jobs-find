@@ -1,0 +1,39 @@
+# Skills profile consumed by fit-scorer and resume-tailor.
+# - languages / frameworks / infra / other are flat string lists.
+# - domains: business/problem domains the user has shipped in.
+# - yoe_in_stack: years of effective production experience per stack item;
+#     keys are lowercased canonical tech names.
+
+languages:
+  - python
+  - typescript
+  - go
+
+frameworks:
+  - fastapi
+  - react
+  - django
+
+infra:
+  - aws
+  - docker
+  - kubernetes
+  - terraform
+
+other:
+  - postgres
+  - redis
+  - kafka
+
+domains:
+  - fintech
+  - payments
+  - developer-tools
+
+yoe_in_stack:
+  python: 5
+  typescript: 3
+  go: 2
+  aws: 4
+  postgres: 5
+  kafka: 2

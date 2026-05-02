@@ -1,0 +1,41 @@
+# Preferences consumed by fit-scorer, resume-tailor, status-tracker, etc.
+
+score_threshold: 70
+
+# Region priority list, most-preferred first. Used by referral-finder buckets
+# and by logistics scoring.
+regions:
+  - remote-us
+  - us-bay-area
+  - us-nyc
+  - global
+
+primary_region: remote-us
+
+# Minimum acceptable total compensation (USD, annual). Logistics factor caps
+# at 40 when a comp band falls below this.
+comp_floor: 180000
+
+# Off by default. Flip to true after wiring the Gmail MCP in settings.json.
+gmail_enabled: false
+
+resume:
+  max_projects: 3
+
+# Weights map MUST sum to 1.0 and match §6 defaults.
+weights:
+  skill: 0.30
+  experience: 0.20
+  domain: 0.15
+  seniority: 0.20
+  logistics: 0.15
+
+# Canned answers reused across READY.md and ATS auto-fill.
+# Mirror keys live in profile/answers.yaml; the values here are short-form
+# one-liners suitable for inline use.
+answers:
+  visa: "US citizen; no sponsorship required."
+  comp_expectation: "Open to discuss; targeting ~$220k base + equity."
+  start_date: "Two-week notice; can start within 3 weeks."
+  remote: "Strong preference for remote-US; open to hybrid in SF/NYC."
+  relocation: "Not currently planning to relocate."
