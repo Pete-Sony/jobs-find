@@ -103,17 +103,22 @@ Run `job-scout` and `status-tracker` legs in parallel; per-job `jd-reviewer → 
 ## 5. Orchestrator flow (`/jobs-cycle`)
 
 ```
-1. /find-jobs                  → N new scored jobs
-2. for each job where score ≥ threshold (default 70):
+1. /find-jobs                  → N new scored jobs (fit-scorer waits on dossier
+                                   comp band when available; uses preferences
+                                   floor as fallback)
+2. for each NEW company seen this run:
+     /company-research <company>   (cached 30d → no-op if fresh)
+3. for each job where score ≥ threshold (default 70):
      a. /tailor-resume         → resume.md + gaps.json
      b. /find-referrals        → region-ranked LI links
-     c. if gaps.json has items, push each to gap_log.py
+     c. if gaps.json has items OR dossier learn-list has items,
+        push each to gap_log.py
      d. write data/jobs/<id>/READY.md; status=prepared
         (auto-apply DISABLED in v1 — TUI drives all submissions)
-     e. update data/index.{json,md} and emit events
-3. gap-analyst sweeps gap_counts.json; topics ≥3 → remediation guide
-4. /refresh-statuses on open apps  (also updates index)
-5. Print digest: auto-submitted, prepared (need user), status changes, new gap guides
+     e. update data/index.{json,md} (incl. paths.dossier) and emit events
+4. gap-analyst sweeps gap_counts.json; topics ≥3 → remediation guide
+5. /refresh-statuses on open apps  (also updates index)
+6. Print digest: prepared (need user), status changes, new dossiers, new gap guides
 ```
 
 ## 6. CV evaluation — the 5 factors
@@ -432,11 +437,11 @@ Both write a one-screen digest to `data/digests/YYYY-MM-DD-HH.md`. No auto-submi
 4. **Discovery** — `job-scout` + first 2 fetcher modules (Greenhouse, Lever cover ~60% of startups).
 5. **Referrals** — `referral-finder` + `linkedin_search.py`.
 6. **Gap loop** — `gap_log.py` hook + `gap-analyst` agent + threshold trigger.
-7. **Tracker + status** — `status-tracker`, Gmail MCP wiring (opt-in).
-8. **TUI integration** — `emit_event.py`, hook wiring, `tui_bridge.py` RPC + session pty management. Auto-apply remains disabled.
-9. **Schedules** — register `jobs-discover` and `jobs-status`.
-10. **Recall** — `reindex.py` hook, `/recall` skill, `latest_resume.pdf` symlink.
-11. **Company research** — `company-researcher` agent + `/company-research` skill, dossier template, learn-list → gap-log integration.
+7. **Company research** — `company-researcher` agent + `/company-research` skill, dossier template, learn-list → gap-log integration. Built before tracker so `fit-scorer` can use the comp band on real runs.
+8. **Tracker + status** — `status-tracker`, Gmail MCP wiring (opt-in).
+9. **TUI integration** — `emit_event.py`, hook wiring, `tui_bridge.py` RPC + session pty management. Auto-apply remains disabled.
+10. **Schedules** — register `jobs-discover` and `jobs-status`.
+11. **Recall** — `reindex.py` hook, `/recall` skill, `latest_resume.pdf` symlink.
 12. **Polish** — digest formatter, READY.md template, CLAUDE.md guardrails.
 
 ## 14. Tooling
