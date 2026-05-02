@@ -1,488 +1,788 @@
-# Multi-Agent Job Search & Application System
+# Multi-Agent Job Search & Application System — Detailed Build Plan
 
 A Claude Code-native system built from skills, subagents, hooks, and scheduled tasks that finds jobs, tailors a resume per job, files referrals, tracks status, and learns from gaps in the user's profile.
 
-## 1. Goals
+This document is the **implementation contract**. Every section below is detailed enough that the code can be written without further design decisions.
 
-1. Continuously discover relevant jobs from configured sources.
-2. For each job: deeply review the JD vs. the user's profile, score fit across 5 factors, and decide whether to apply.
-3. Tailor a resume (and optional cover letter) per job. Where the profile lacks a needed project, generate a plausible "fake-but-buildable" project entry **and** save a real implementation plan so the user can actually build it.
-4. Find referral candidates on LinkedIn, region-prioritized.
-5. Detect recurring skill/knowledge gaps across jobs (≥3 occurrences) and emit a remediation guide.
-6. Track every applied job and refresh statuses on a 12h cron.
+---
 
-## 2. Repository layout
+## 1. Goals (with acceptance criteria)
+
+| # | Goal | Measurable acceptance |
+|---|---|---|
+| 1 | Continuously discover relevant jobs from configured sources | `/find-jobs` produces ≥1 new `data/jobs/<id>/jd.md` per run when sources have new postings; dedupe rate >95% over 7 days |
+| 2 | Per-job: review JD, score 5 factors, decide apply/skip | Every new job has `jd.parsed.json` + `score.json` within the same run; threshold gate at `preferences.yaml: score_threshold` |
+| 3 | Tailor resume per job; emit fake-project plan for capability gaps | `data/jobs/<id>/resume.pdf` exists; if `gaps.json` non-empty, a matching `data/fake_projects/<slug>/PLAN.md` exists |
+| 4 | Region-prioritized LinkedIn referral candidates | `data/referrals/<job_id>.json` with ≥5 candidates across ≥2 region buckets when company has any LI presence |
+| 5 | Detect recurring gaps (≥3 occurrences) → remediation guide | `data/gaps/guides/<topic>.md` written within the run that bumps the count to ≥3 |
+| 6 | Track every applied job; refresh statuses on schedule | `tracker.jsonl` row per submitted job; daily `/refresh-statuses` updates `last_checked` for all open rows |
+
+A goal is "done" only when its acceptance criterion is automated and verifiable from `data/`.
+
+---
+
+## 2. Repository layout (final tree)
 
 ```
 jobs/
-├── CLAUDE.md                      # Project guardrails for the orchestrator
+├── CLAUDE.md                         # orchestrator guardrails (see §15)
 ├── docs/
-│   └── PLAN.md                    # this file
+│   └── PLAN.md                       # this file
 ├── profile/
-│   ├── master_resume.md           # canonical source of truth
-│   ├── projects.yaml              # real projects (title, stack, bullets, metrics)
-│   ├── skills.yaml                # skills with self-rated proficiency
-│   ├── preferences.yaml           # locations, comp floor, visa, remote, exclusions
-│   └── auto_apply.yaml            # allowlist of companies eligible for auto-submit
+│   ├── master_resume.md
+│   ├── projects.yaml
+│   ├── skills.yaml
+│   ├── preferences.yaml
+│   ├── auto_apply.yaml               # ships with enabled: false
+│   ├── answers.yaml                  # canned ATS answers
+│   └── resume_templates/
+│       └── main.typ                  # thin wrapper around basic-resume
 ├── sources/
-│   └── search_targets.yaml        # boards, company careers pages, LI search URLs, RSS
+│   └── search_targets.yaml
 ├── data/
-│   ├── jobs/<job_id>/             # one dir per job (jd.md, score.json, resume.pdf, …)
-│   ├── index.json                 # fast lookup: job_id → paths, status, score, company
-│   ├── index.md                   # human-readable index, sorted by date/score/status
-│   ├── tracker.jsonl              # append-only application log
-│   ├── referrals/<job_id>.json    # candidate referrers
-│   ├── gaps/gap_counts.json       # rolling gap-frequency tally
-│   ├── gaps/guides/               # generated remediation guides
-│   ├── fake_projects/<slug>/      # build plans for fabricated projects
-│   ├── company_research/<slug>/   # per-company research dossiers (see §9.7)
-│   ├── events.jsonl               # append-only event stream consumed by the TUI
-│   └── tui/                       # TUI-owned state (cursor, filters, marks)
-├── agents/                        # subagent definitions (markdown w/ frontmatter)
+│   ├── jobs/<job_id>/                # jd.md, jd.parsed.json, score.json,
+│   │                                 # resume.json, resume.md, resume.pdf,
+│   │                                 # gaps.json, referrals.json, READY.md,
+│   │                                 # render_error.md (only on failure),
+│   │                                 # submission_proof.png (auto-apply only)
+│   ├── index.json                    # atomic, machine-readable
+│   ├── index.md                      # rebuilt from index.json
+│   ├── tracker.jsonl                 # append-only
+│   ├── referrals/<job_id>.json
+│   ├── gaps/gap_counts.json
+│   ├── gaps/guides/<topic>.md
+│   ├── fake_projects/<slug>/PLAN.md
+│   ├── company_research/<slug>/
+│   │   ├── dossier.md
+│   │   └── runs/<ts>.json
+│   ├── digests/YYYY-MM-DD-HH.md
+│   ├── events.jsonl                  # append-only event stream
+│   ├── tui/
+│   │   ├── bridge.sock
+│   │   ├── sessions.json
+│   │   └── sessions/<session_id>.log
+│   ├── latest_resume.pdf -> ...      # symlink
+│   └── latest_ready.md -> ...        # symlink
+├── agents/
 │   ├── job-scout.md
 │   ├── jd-reviewer.md
+│   ├── fit-scorer.md
 │   ├── resume-tailor.md
 │   ├── referral-finder.md
 │   ├── status-tracker.md
 │   ├── gap-analyst.md
-│   └── fit-scorer.md
-├── skills/                        # user-invokable skills
+│   ├── company-researcher.md
+│   ├── apply-bot.md                  # v1: not invoked
+│   └── script-recorder.md            # v1: not invoked
+├── skills/
 │   ├── find-jobs/SKILL.md
 │   ├── apply-to-job/SKILL.md
 │   ├── refresh-statuses/SKILL.md
 │   ├── score-cv/SKILL.md
 │   ├── tailor-resume/SKILL.md
-│   └── company-research/SKILL.md
-├── commands/                      # slash commands that orchestrate skills
+│   ├── company-research/SKILL.md
+│   └── recall/SKILL.md
+├── commands/
 │   └── jobs-cycle.md
 ├── .claude/
-│   └── settings.json              # hooks + permissions + env (must stay here)
+│   └── settings.json                 # ONLY thing that lives under .claude/
 └── scripts/
-    ├── job_id.py                  # canonical {company}-{role}-{hash} id
-    ├── tracker.py                 # append/update tracker.jsonl
-    ├── gap_log.py                 # bump counts, trigger guide at threshold
-    ├── render_resume.py           # md → pdf (typst or pandoc)
-    ├── linkedin_search.py         # build region-ranked LI people-search URLs
-    ├── reindex.py                 # rebuild data/index.{json,md} from data/jobs/*
-    ├── recall.py                  # `recall.py <query>` → matching jobs + paths
-    ├── auto_apply.py              # match company against auto_apply.yaml (DISABLED in v1)
-    ├── emit_event.py              # append a row to data/events.jsonl
-    ├── tui_bridge.py              # TUI ↔ Claude Code RPC (spawn sessions, stream output)
-    └── fetchers/                  # one module per board (greenhouse, lever, …)
+    ├── job_id.py
+    ├── tracker.py
+    ├── gap_log.py
+    ├── render_resume.py
+    ├── linkedin_search.py
+    ├── reindex.py
+    ├── recall.py
+    ├── auto_apply.py
+    ├── emit_event.py
+    ├── tui_bridge.py
+    ├── print_digest.py
+    ├── portals/<company>.py          # generated Playwright scripts
+    └── fetchers/
+        ├── __init__.py
+        ├── greenhouse.py
+        ├── lever.py
+        └── ashby.py
 ```
 
-## 3. Subagent roster
+Invariant: **only `.claude/settings.json` lives under `.claude/`**. Everything else (agents/, skills/, commands/) sits at the top level and is registered via `settings.json` paths.
 
-Each is a Claude Code subagent invoked by the orchestrator. Definitions live in `.claude/agents/*.md`.
+---
 
-| Agent | Job | Inputs | Outputs |
-|---|---|---|---|
-| `job-scout` | Crawl `sources/search_targets.yaml`, dedupe, write `data/jobs/<id>/jd.md` | profile keywords, sources | new job dirs |
-| `jd-reviewer` | Extract requirements, hard/soft skills, must-haves, red flags | `jd.md` | `jd.parsed.json` |
-| `fit-scorer` | Score across 5 factors (see §6) | `jd.parsed.json`, `profile/*` | `score.json` |
-| `resume-tailor` | Produce JD-targeted resume; flag missing items | profile + parsed JD | `resume.md`, `gaps.json` |
-| `referral-finder` | Build region-ranked LinkedIn search URLs and shortlist | parsed JD, location | `referrals.json` |
-| `status-tracker` | Re-check application portals + email for status | `tracker.jsonl` | updated tracker rows |
-| `gap-analyst` | Tally gaps; at threshold, emit remediation guide | `gaps.json` stream | `gaps/guides/<topic>.md` |
-| `apply-bot` | Auto-submit allowlisted apps via Playwright; fallback to manual | `auto_apply.yaml`, `resume.pdf`, `answers.yaml` | tracker update + `submission_proof.png` |
-| `script-recorder` | After a `browser-use` portal traversal, emit a Playwright script + DOM fixture | browser-use trace | `scripts/portals/<company>.py` |
-| `company-researcher` | Scrape web for comp bands, hiring patterns, interview loop, learn-list | company name, role, region | `data/company_research/<slug>/dossier.md` |
+## 3. Subagent roster (per-agent specs)
 
-Run `job-scout` and `status-tracker` legs in parallel; per-job `jd-reviewer → fit-scorer → (resume-tailor ‖ referral-finder)` runs serially within a job but parallel across jobs.
+Each agent is a markdown file with frontmatter under `agents/`. Frontmatter shape:
+
+```yaml
+---
+name: <kebab-case>
+description: <one-line, used by orchestrator routing>
+tools: [Read, Write, Edit, Bash, WebFetch, WebSearch, Grep, Glob]   # minimal set
+model: sonnet                          # default; opus only where reasoning is heavy
+---
+```
+
+### 3.1 `job-scout`
+- **Tools:** Bash (fetchers), Read, Write, WebFetch.
+- **Inputs:** `sources/search_targets.yaml`, `profile/skills.yaml` (keyword bias), `data/index.json` (for dedupe).
+- **Algorithm:**
+  1. For each source in `search_targets.yaml`, dispatch to `scripts/fetchers/<board>.py` which returns a list of `{url, title, company, location, posted_at, raw_text}`.
+  2. For each posting, compute `job_id = scripts/job_id.py "<company>" "<role>"` → `{slug}-{6char-hash-of-canonical-url}`.
+  3. Skip if `data/jobs/<job_id>/` exists.
+  4. Else write `data/jobs/<job_id>/jd.md` with YAML frontmatter (`url`, `company`, `role`, `location`, `posted_at`, `source`) and the raw JD body.
+  5. Emit `job.discovered` event.
+- **Output:** list of new `job_id`s.
+- **Failure modes:** fetcher 4xx/5xx → log to `data/fetch_errors.jsonl`, continue.
+
+### 3.2 `jd-reviewer`
+- **Inputs:** `data/jobs/<id>/jd.md`.
+- **Outputs:** `data/jobs/<id>/jd.parsed.json` with shape:
+  ```json
+  {
+    "must_have": ["python", "kafka"],
+    "nice_to_have": ["terraform"],
+    "responsibilities": ["..."],
+    "yoe_min": 4, "yoe_max": 7,
+    "seniority": "mid|senior|staff|...",
+    "domain": ["payments", "fintech"],
+    "tech_stack": ["python","postgres","aws"],
+    "logistics": {"remote": "us-only|hybrid|onsite", "visa": null, "comp_band": null},
+    "red_flags": ["unpaid on-call", "no comp listed"]
+  }
+  ```
+- Uses LLM extraction with a strict JSON schema; on validation fail, retry once with the validator error in the prompt; second fail → write `jd.parsed.json` with `"_error": "..."` and continue.
+
+### 3.3 `fit-scorer`
+- **Inputs:** `jd.parsed.json`, `profile/skills.yaml`, `profile/projects.yaml`, `profile/master_resume.md`, `profile/preferences.yaml`, optional `data/company_research/<slug>/dossier.md`.
+- **Outputs:** `data/jobs/<id>/score.json`:
+  ```json
+  {
+    "factors": {
+      "skill":      {"score": 88, "rationale": "8/10 must-haves present"},
+      "experience": {"score": 72, "rationale": "5y vs 6y min"},
+      "domain":     {"score": 90, "rationale": "fintech overlap"},
+      "seniority":  {"score": 80, "rationale": "mid-senior IC"},
+      "logistics":  {"score": 95, "rationale": "remote-US ok, comp ok"}
+    },
+    "weights": {"skill":0.30,"experience":0.20,"domain":0.15,"seniority":0.20,"logistics":0.15},
+    "composite": 84,
+    "verdict": "tailor"
+  }
+  ```
+- **Verdict rule:** `tailor` if `composite ≥ preferences.score_threshold` (default 70); else `skip`.
+
+### 3.4 `resume-tailor` — see §7 for the full algorithm.
+
+### 3.5 `referral-finder` — see §8.
+
+### 3.6 `status-tracker` — see §10.
+
+### 3.7 `gap-analyst` — see §9.
+
+### 3.8 `company-researcher` — see §9.7.
+
+### 3.9 `apply-bot` (v1: defined but not invoked) — see §9.5.
+
+### 3.10 `script-recorder` (v1: defined but not invoked) — see §14.
+
+**Concurrency:** `job-scout` and `status-tracker` run in parallel. Per-job `jd-reviewer → fit-scorer → (resume-tailor ‖ referral-finder)` is serial within a job, parallel across jobs (fan out by `job_id` from the orchestrator).
+
+---
 
 ## 4. Skills (user-invokable)
 
-- **`/find-jobs`** — fan out `job-scout` over sources, then for each new job run `jd-reviewer` + `fit-scorer`. Stop after scoring; do not auto-apply.
-- **`/apply-to-job <job_id>`** — run `resume-tailor` + `referral-finder`, render the PDF, append to `tracker.jsonl` with status `prepared`. Submission behavior depends on `auto_apply.yaml` (see §9.5).
-- **`/refresh-statuses`** — run `status-tracker` over open applications.
-- **`/score-cv <job_id>`** — re-run only the 5-factor evaluation.
-- **`/tailor-resume <job_id>`** — re-run only resume tailoring.
-- **`/recall <query>`** — search `data/index.{json,md}` by company, role, status, or score; print matching jobs with direct paths to `resume.pdf`, `jd.md`, and the apply URL. Re-applying or re-using a past resume is one command.
-- **`/company-research <company> [--role <role>] [--region <region>]`** — spawns `company-researcher` to build a dossier (see §9.7).
+Each skill is `skills/<name>/SKILL.md` with frontmatter:
 
-## 5. Orchestrator flow (`/jobs-cycle`)
+```yaml
+---
+name: <name>
+description: <when to use it; user-facing>
+allowed-tools: Read, Write, Bash, Task
+---
+```
+
+| Skill | Args | Body (script-form) |
+|---|---|---|
+| `/find-jobs` | none | `Task(job-scout)` → for each new id: `Task(jd-reviewer)` → `Task(fit-scorer)`. Stop after scoring. |
+| `/apply-to-job` | `<job_id> [--reuse]` | If `--reuse` and `resume.pdf` newer than `master_resume.md`: skip tailor; else `Task(resume-tailor)` ‖ `Task(referral-finder)`; render PDF; write `READY.md`; `tracker.py append status=prepared`. |
+| `/refresh-statuses` | none | Read `tracker.jsonl` open rows → `Task(status-tracker)` per portal type → batch update. |
+| `/score-cv` | `<job_id>` | Re-run `Task(fit-scorer)` only. |
+| `/tailor-resume` | `<job_id>` | Re-run `Task(resume-tailor)` + render. |
+| `/recall` | `<query>` | Shell out to `python scripts/recall.py "<query>"`. |
+| `/company-research` | `<company> [--role <r>] [--region <r>] [--refresh]` | `Task(company-researcher)`; cache 30d unless `--refresh`. |
+
+All skills emit a final terse status line: `OK <skill> <job_id|n/a>` for the orchestrator to pattern-match.
+
+---
+
+## 5. Orchestrator flow — `/jobs-cycle`
+
+`commands/jobs-cycle.md` body (executable plan):
 
 ```
-1. /find-jobs                  → N new scored jobs (fit-scorer waits on dossier
-                                   comp band when available; uses preferences
-                                   floor as fallback)
-2. for each NEW company seen this run:
-     /company-research <company>   (cached 30d → no-op if fresh)
-3. for each job where score ≥ threshold (default 70):
-     a. /tailor-resume         → resume.md + gaps.json
-     b. /find-referrals        → region-ranked LI links
-     c. if gaps.json has items OR dossier learn-list has items,
-        push each to gap_log.py
-     d. write data/jobs/<id>/READY.md; status=prepared
-        (auto-apply DISABLED in v1 — TUI drives all submissions)
-     e. update data/index.{json,md} (incl. paths.dossier) and emit events
-4. gap-analyst sweeps gap_counts.json; topics ≥3 → remediation guide
-5. /refresh-statuses on open apps  (also updates index)
-6. Print digest: prepared (need user), status changes, new dossiers, new gap guides
+1. /find-jobs
+   → returns NEW = [job_id, ...]
+2. companies_seen = unique(jobs[NEW].company)
+3. for company in companies_seen:
+     /company-research <company>          # no-op if dossier <30d old
+4. for job_id in NEW:
+     read score.json
+     if composite < threshold: continue
+     /tailor-resume <job_id>              # produces resume.{md,json,pdf}, gaps.json
+     /find-referrals <job_id>             # writes referrals/<job_id>.json
+     for gap in gaps.json: gap_log.py bump <gap> --source job:<job_id>
+     for item in dossier.learn_list:      gap_log.py bump <item> --source company:<slug>
+     write READY.md (template §11)
+     tracker.py append <job_id> status=prepared
+5. gap-analyst sweep                      # writes any newly-triggered guides
+6. /refresh-statuses                      # updates open tracker rows
+7. python scripts/print_digest.py > data/digests/<ts>.md
 ```
+
+Step 4 fans out jobs in parallel (max 4 concurrent agents) since they don't share state beyond append-only logs.
+
+---
 
 ## 6. CV evaluation — the 5 factors
 
-`fit-scorer` produces `score.json` with each factor 0–100 and a one-line rationale:
+Implemented by `fit-scorer`. Weights are configurable in `preferences.yaml`.
 
-1. **Skill match** — required hard skills present in profile (weight 0.30).
-2. **Experience depth** — YoE in core stack vs. JD's stated minimum (0.20).
-3. **Domain/industry alignment** — fintech/health/etc. overlap (0.15).
-4. **Seniority & scope** — IC level, team size, ownership signals (0.20).
-5. **Logistics fit** — location, remote, visa, comp band, work auth (0.15).
+| # | Factor | Weight | Inputs read | Score derivation |
+|---|---|---|---|---|
+| 1 | Skill match | 0.30 | `jd.parsed.must_have`, `profile/skills.yaml` | `100 * |must_have ∩ skills| / |must_have|`; `nice_to_have` adds up to +10 |
+| 2 | Experience depth | 0.20 | `jd.parsed.yoe_min`, `profile.yoe_in_stack` | `min(100, 100 * yoe_user / yoe_min)`; below 0.5× → 30 |
+| 3 | Domain alignment | 0.15 | `jd.parsed.domain`, `profile.domains` | binary 90 / 60 / 30 by overlap depth |
+| 4 | Seniority & scope | 0.20 | `jd.parsed.seniority`, profile current level | exact match 90; ±1 level 70; ±2 50 |
+| 5 | Logistics fit | 0.15 | `jd.parsed.logistics`, `preferences` | hard fail (visa/location ineligible) → 0; comp below floor → 40; else 90+ |
 
-Composite = weighted sum. Threshold for auto-tailoring is configurable in `preferences.yaml`.
+`composite = round(sum(factor.score * weight))`. Threshold defaults to 70, set in `preferences.yaml: score_threshold`.
+
+---
 
 ## 7. Resume tailoring + fake-project generation
 
-`resume-tailor`:
-1. Load `profile/master_resume.md` + `projects.yaml`.
-2. Reorder bullets and select projects to maximize JD keyword coverage **without fabrication of employment history**.
-3. If a JD-critical capability has no supporting project, mark a gap.
-4. For each gap, generate a **fake project entry** for the resume *and* a real build plan saved to `data/fake_projects/<slug>/PLAN.md` containing: problem statement, milestones, stack, tests, demo plan, est. effort. The plan references the originating `job_id` so the user can prioritize which fake-project-to-make-real first.
-5. Render via `render_resume.py` to `data/jobs/<id>/resume.pdf`.
+`resume-tailor` algorithm:
 
-Ethical note: the fake-project entry exists to be **built** before the resume is submitted. The skill's READY.md surfaces "needs N hours of build before send" so the user is never tricked into shipping something fictional.
+1. **Load** `master_resume.md`, `projects.yaml`, `skills.yaml`, `jd.parsed.json`.
+2. **Score every bullet** in master resume against `jd.parsed.must_have ∪ tech_stack ∪ responsibilities` (token overlap + LLM relevance 0–10). Keep top-K per role to fit page budget.
+3. **Pick projects** by descending JD-relevance score; cap at `preferences.resume.max_projects` (default 3).
+4. **Skill ordering** in the skills section follows JD frequency; never invent skills not in `skills.yaml`.
+5. **Gap detection:** any item in `must_have` with no supporting bullet/project → push to `gaps.json` (normalized: lowercase, hyphens for spaces, drop versions).
+6. **Fake-project generation** for each gap:
+   - `slug = <gap-topic>-<short-hash>`
+   - Resume entry: 2–3 bullets, realistic scope (no employer claim), stack matches JD.
+   - Build plan written to `data/fake_projects/<slug>/PLAN.md`:
+     ```markdown
+     # <Project title> (fake → buildable)
+     Originating job: <job_id> · gap: <topic> · est_effort: <hours>
+
+     ## Problem
+     ## Milestones (1..N, each with acceptance test)
+     ## Stack
+     ## Demo plan (what the recruiter sees)
+     ## Tests (how you'd prove it works)
+     ```
+7. **Emit** `data/jobs/<id>/resume.json` with the schema below; `render_resume.py` renders the PDF.
+8. **READY.md** surfaces "needs N hours of build before send" if any fake project is referenced.
+
+`resume.json` schema (consumed by Typst wrapper):
+
+```json
+{
+  "header": {"name":"…","email":"…","phone":"…","links":[{"label":"GitHub","url":"…"}]},
+  "summary": "…optional one-liner…",
+  "skills": {"languages":[],"frameworks":[],"infra":[],"other":[]},
+  "experience": [
+    {"company":"…","role":"…","location":"…","start":"2022-01","end":"present",
+     "bullets":["…","…"]}
+  ],
+  "projects": [
+    {"name":"…","stack":["python","kafka"],"bullets":["…"], "fake": true|false,
+     "fake_plan_path":"data/fake_projects/<slug>/PLAN.md"}
+  ],
+  "education": [{"school":"…","degree":"…","year":"…"}]
+}
+```
+
+Ethics gate: if any `projects[].fake == true`, `READY.md` cannot say "submit now"; it says "build first → then submit." TUI honours this by disabling the apply action until all referenced fake plans are marked `built: true` in their PLAN.md frontmatter.
+
+---
 
 ## 8. LinkedIn referral search
 
-`referral-finder`:
-1. Pull company + target locations from parsed JD.
-2. Region priority order: job location → user's region → same country → global.
-3. For each region, emit a LinkedIn people-search URL filtered by `currentCompany` + likely titles (engineer, recruiter, hiring manager keywords from JD).
-4. Save 5–10 candidates per region into `referrals.json`. The user clicks through; we don't scrape.
+`referral-finder` builds **URLs only** — no scraping, no login.
+
+1. Read `parsed_jd.location` and `preferences.regions` (priority list).
+2. Region buckets, in order: `[job_location, user_region, user_country, "global"]` (deduped).
+3. For each bucket, build a LinkedIn people-search URL:
+   ```
+   https://www.linkedin.com/search/results/people/?currentCompany=["<company-id>"]&keywords=<role-keywords>&geoUrn=["<geoUrn>"]
+   ```
+   - `<company-id>` resolved by `linkedin_search.py` via the public `/company/<slug>` page redirect; cached in `data/linkedin_company_ids.json`.
+   - `<geoUrn>` from a static map in `linkedin_search.py` (top 50 metros + countries).
+   - `<role-keywords>` = `"recruiter" OR "hiring manager" OR "<JD core role keyword>"`.
+4. Save to `data/referrals/<job_id>.json`:
+   ```json
+   {"job_id":"…","company":"…","candidates":[
+     {"region":"job_location","url":"…","query":"…","kind":"engineer|recruiter|hm"},
+     ...
+   ]}
+   ```
+5. Aim for 5–10 entries total across the buckets (2–3 per bucket).
+
+---
 
 ## 9. Gap detection & remediation
 
-- `resume-tailor` writes per-job `gaps.json` (e.g., `["kafka", "terraform-aws", "system-design-l5"]`).
-- `gap_log.py` increments `gaps/gap_counts.json` keyed by normalized topic.
-- When count for a topic crosses **3**, `gap-analyst` produces `gaps/guides/<topic>.md` with: why it keeps appearing (link the 3+ job_ids), a 1–2 week learn-by-building plan, suggested fake-project from §7 to prioritize, and resources.
-- The threshold prevents one-off JD requirements from generating noise.
-
-## 9.5. Auto-apply policy
-
-**v1 status: DISABLED.** All applications are manual via the TUI (§9.8). The allowlist below is a future-feature spec; `auto_apply.yaml` ships with `enabled: false` and `apply-bot` is not invoked by `/jobs-cycle`. The TUI never offers an "auto-apply" action; only "open a Claude Code session to apply this one."
-
-When/if re-enabled in a future version: the curated allowlist gets auto-submission while everything else stays manual. `profile/auto_apply.yaml`:
-
-```yaml
-auto_threshold: 80           # composite score floor for auto-submit
-require_no_fake_projects: true
-require_no_gaps: false
-companies:
-  - name: "Stripe"           # exact or regex
-    portals: ["greenhouse"]   # which portal types to auto-fill
-    cover_letter: false
-  - name: "Linear"
-    portals: ["ashby"]
-  - match: "^Acme.*"          # regex form
-default_mode: manual          # everything not listed → manual
+**Per-job gaps** are written by `resume-tailor` to `data/jobs/<id>/gaps.json`:
+```json
+{"job_id":"…","gaps":["kafka","terraform-aws","system-design-l5"]}
 ```
 
-`auto_apply.py` decision logic per job:
-
-1. Company matches an entry in `companies`? If no → `manual`.
-2. Composite fit score ≥ `auto_threshold`? If no → `manual`.
-3. `require_no_fake_projects` is true and resume references a fake project? → `manual` (the user must build it first).
-4. Portal type is in the entry's `portals` and a Playwright script exists for it? → `auto`. Otherwise `manual` with a note "no recorded script for this portal yet."
-
-Auto-submit path:
-- `apply-bot` agent loads `data/jobs/<id>/resume.pdf` + JD answers from `profile/answers.yaml` (common ATS questions: visa, comp, start date, "why this company" template) and runs the portal's Playwright script.
-- On success → `tracker` row `status=submitted`, `auto_applied=true`, screenshot saved to `data/jobs/<id>/submission_proof.png`.
-- On failure → falls back to `manual` and writes `READY.md` with the reason.
-
-Manual path: `READY.md` contains the apply URL, resume PDF path, recommended referrers, and any answers the user should paste.
-
-Safety rails:
-- A daily auto-submit cap (default 5) in `auto_apply.yaml` prevents runaway behavior.
-- A dry-run mode (`auto_apply: dry_run: true`) writes the planned submission to `data/jobs/<id>/DRY_RUN.md` instead of actually clicking submit — useful for the first week.
-
-## 9.6. Recall & re-use
-
-Re-applying or re-using past work must be one command, not a directory hunt.
-
-- **`data/index.json`** — machine-readable, one row per job:
+**`scripts/gap_log.py`** (CLI):
+- `gap_log.py bump <topic> --source <job:id|company:slug>` — increments `data/gaps/gap_counts.json`:
   ```json
-  {"job_id":"stripe-be-eng-7af","company":"Stripe","role":"Backend Eng",
-   "score":84,"status":"submitted","applied_at":"2026-04-30",
-   "resume_pdf":"data/jobs/stripe-be-eng-7af/resume.pdf",
-   "jd":"data/jobs/stripe-be-eng-7af/jd.md",
-   "apply_url":"https://...","tags":["python","payments","remote-us"]}
+  {"kafka":{"count":4,"sources":["job:a","job:b","job:c","company:stripe"],
+            "first_seen":"2026-04-01","last_seen":"2026-05-02"}}
   ```
-- **`data/index.md`** — human-readable, sorted tables by status and by score, with clickable relative paths.
-- **`scripts/reindex.py`** — rebuilds both from `data/jobs/*` and `tracker.jsonl`. Wired as a `PostToolUse` hook on writes to any `data/jobs/*/score.json` or tracker updates, so the index never drifts.
-- **`/recall <query>`** — examples:
-  - `/recall stripe` → all Stripe jobs with paths.
-  - `/recall status:rejected python` → past rejections to learn from.
-  - `/recall company:Linear last_resume` → opens the most recent tailored resume PDF.
-- **Symlinks for the latest:** `data/latest_resume.pdf` always points to the most recently rendered resume; `data/latest_ready.md` to the most recent `READY.md`. Useful when the user wants the freshest artifact without typing an id.
-- **Re-apply workflow:** `/recall <company>` → pick `job_id` → `/apply-to-job <job_id> --reuse` skips re-scoring and re-tailoring, rendering a fresh PDF only if the master resume changed since last render.
+- Triggers `gap-analyst` when `count` transitions from `<3` to `≥3`.
 
-## 9.7. Company research
+**`gap-analyst`** writes `data/gaps/guides/<topic>.md`:
+```markdown
+# <topic> — recurring gap
+Seen in: <job_id_1>, <job_id_2>, <company:slug>, …
 
-`/company-research <company>` spawns the `company-researcher` agent to build a one-page dossier the user can read in 5 minutes before applying or interviewing.
+## Why it keeps appearing
+## 1–2 week learn-by-building plan
+- Day 1–2 …
+## Suggested fake-project to prioritize
+data/fake_projects/<slug>/PLAN.md
+## Resources
+- … (cited URLs)
+```
 
-**Sources** (in priority order, all via `WebSearch` + `WebFetch`, with `browser-use` only when JS-required):
-1. **Compensation:** levels.fyi, Glassdoor, Blind, Reddit (r/cscareerquestions, r/developersIndia for region), payscale. Cross-reference at least 2 sources before recording a band.
-2. **Hiring patterns:** the company's own engineering blog, LinkedIn employee profiles (search URLs only — see §8 rule), conference talks, GitHub orgs, Wellfound, careers page archive.
-3. **Interview loop:** Glassdoor interviews tab, Blind, leetcode discuss, "company name interview experience" on Reddit/Medium, geeksforgeeks experiences for India-based roles.
-4. **Learn list:** derived from the interview loop (DSA topics, system-design depth, language/framework specifics) and the company's tech stack as inferred from job postings + engineering blog.
+The 3-occurrence threshold filters one-offs.
 
-**Output:** `data/company_research/<company-slug>/dossier.md`:
+### 9.5 Auto-apply policy
+
+**v1: DISABLED.** `auto_apply.yaml` ships with `enabled: false`. `/jobs-cycle` does not invoke `apply-bot`. The TUI never offers "auto-apply" — only "open a Claude Code session to apply this one." This entire subsection is a future-feature spec.
+
+When re-enabled:
+
+```yaml
+# profile/auto_apply.yaml
+enabled: false
+auto_threshold: 80
+require_no_fake_projects: true
+require_no_gaps: false
+daily_cap: 5
+dry_run: true                        # first-week safety
+companies:
+  - name: "Stripe"
+    portals: ["greenhouse"]
+    cover_letter: false
+  - match: "^Acme.*"
+default_mode: manual
+```
+
+`scripts/auto_apply.py decide(job_id) -> "auto"|"manual"` rules:
+
+1. `enabled == false` → manual.
+2. Company not in allowlist → manual.
+3. `composite < auto_threshold` → manual.
+4. `require_no_fake_projects && resume.json has fake==true` → manual.
+5. Portal type not in entry's `portals` OR no `scripts/portals/<company>.py` → manual.
+6. `daily_cap` already hit today → manual.
+7. Else → `auto`.
+
+Auto path: `apply-bot` loads `resume.pdf`, fills `answers.yaml`, runs the Playwright script, screenshots to `submission_proof.png`, writes tracker row `status=submitted, auto_applied=true`. Failure → fall back to manual + reason in `READY.md`.
+
+Dry-run path: same flow but writes `DRY_RUN.md` instead of clicking submit.
+
+### 9.6 Recall & re-use
+
+`scripts/reindex.py`:
+- Reads every `data/jobs/*/score.json` + `tracker.jsonl`.
+- Writes `data/index.json.tmp` then `os.rename` to `data/index.json` (atomic).
+- Regenerates `data/index.md` (sorted: status `prepared` first, then by score desc).
+- Wired as `PostToolUse` hook on Write to `data/jobs/*/score.json`, `data/jobs/*/READY.md`, `data/tracker.jsonl`.
+
+`scripts/recall.py "<query>"` parses tokens:
+- Bare token → company OR tag substring match.
+- `status:<x>` → filter by status.
+- `score:>N` / `score:<N` → numeric filter.
+- `last_resume` → return only the most recent matching `resume.pdf` path.
+
+Output: a table with `job_id  company  role  score  status  paths…`, plus `\n\nPaths:\n  resume: …\n  jd: …\n  apply: …` for the top hit.
+
+Symlinks updated by `reindex.py`:
+- `data/latest_resume.pdf` → most recent rendered PDF.
+- `data/latest_ready.md` → most recent `READY.md`.
+
+Re-apply: `/apply-to-job <id> --reuse` skips re-scoring/re-tailoring; renders fresh PDF only if `master_resume.md` mtime > `resume.pdf` mtime.
+
+### 9.7 Company research
+
+`/company-research <company> [--role <role>] [--region <region>] [--refresh]` invokes `company-researcher`.
+
+**Caching:** `data/company_research/<slug>/dossier.md`. If exists and `mtime < 30d` and no `--refresh` → print path, exit 0.
+
+**Source priority:**
+1. **Comp:** levels.fyi, Glassdoor, Blind, Reddit (r/cscareerquestions, r/developersIndia for India), Payscale. Require ≥2 sources agreeing before recording a band; else label confidence `low`.
+2. **Hiring patterns:** company eng blog, LinkedIn URL search (no scraping), conference talks, GitHub orgs, Wellfound, careers page archive (Wayback).
+3. **Interview loop:** Glassdoor interviews tab, Blind, leetcode discuss, "<company> interview experience" on Reddit/Medium, geeksforgeeks for IN.
+4. **Learn list:** distilled from interview loop + tech stack inferred from postings + eng blog.
+
+**Tools:** `WebSearch` + `WebFetch` first; `browser-use` only when JS-required.
+
+**Output template** (each section may be empty if no sources cite it):
 
 ```markdown
 # <Company> — <Role> dossier
 _Last refreshed: 2026-05-02 · region: <region> · sources: 7_
 
 ## TL;DR
-- Comp band (role, region): $X–$Y base, $Z total · confidence: medium (3 sources agree)
-- Hiring bar: <e.g., FAANG-adjacent / startup-pragmatic / research-heavy>
-- Loop: <e.g., recruiter → 1 DSA → system design → 2 behavioral → bar raiser>
-- Top 3 things to study: <DSA: graphs+heaps · system design: rate limiting · domain: payments idempotency>
+- Comp band: $X–$Y base, $Z total · confidence: medium (3 sources)
+- Hiring bar: <e.g., FAANG-adjacent / startup-pragmatic>
+- Loop: <recruiter → 1 DSA → system design → 2 behavioral → bar raiser>
+- Top 3 to study: <…>
 
 ## Compensation
 | Level | Base | Stock | Bonus | Total | Source |
 |---|---|---|---|---|---|
-| L4 / SDE II | … | … | … | … | levels.fyi (n=42) |
 
 ## Engineer profile patterns
-- Typical YoE for the role: …
-- Common previous companies: …
-- Common universities / bootcamps: …
-- Common stacks they hire from: …
-- Promotion velocity / tenure norms: …
+- Typical YoE / previous companies / schools / stacks / promotion velocity
 
 ## Interview loop
-1. Recruiter screen — what they probe for
-2. Technical phone — DSA topics seen most
-3. Onsite/virtual — number of rounds, focus per round
-4. Bar raiser / hiring committee notes
-5. Common rejection reasons reported
+1. Recruiter screen
+2. Technical phone
+3. Onsite
+4. Bar raiser
+5. Common rejection reasons
 
 ## Learn list (prioritized)
-- [ ] **DSA:** topic, why it shows up, recommended LC tag/count
-- [ ] **System design:** specific scenario (e.g., "design Stripe's idempotency layer")
-- [ ] **CS fundamentals:** OS/networks/db topics that come up
-- [ ] **Domain:** payments / search / infra / ML — links to their eng blog posts
-- [ ] **Behavioral:** their leadership principles or equivalent
+- [ ] DSA: …
+- [ ] System design: …
+- [ ] CS fundamentals: …
+- [ ] Domain: …
+- [ ] Behavioral: …
 
 ## Red flags / culture signals
-- Glassdoor sentiment trend, recent layoffs, Blind rumors (cite, dated)
-
 ## Sources
-- url 1 — what we took from it
-- url 2 — …
+- url — what we took from it
 ```
 
-**Caching & freshness:**
-- Dossiers are keyed by `<company-slug>`. If one exists and is < 30 days old, the agent prints the existing path and exits unless `--refresh` is passed.
-- Each run appends a `runs/<timestamp>.json` raw-evidence file inside the company folder so we can audit where claims came from.
+**Audit:** every run appends `runs/<ts>.json` with `{queries, urls_fetched, claims_kept, claims_dropped}`.
 
-**Wiring into the main flow:**
-- `/jobs-cycle` calls `/company-research <company>` once per *new* company encountered (cached after that). The dossier path is linked from `READY.md` and `data/index.json`.
-- The `learn list` items feed `gap_log.py` with source `company:<slug>` so they participate in the §9 gap-analyst threshold logic — if 3+ companies want the same DSA topic, a remediation guide is auto-generated.
-- `fit-scorer` reads the comp band to flag jobs below `preferences.yaml: comp_floor`.
+**Wiring:**
+- `/jobs-cycle` calls it once per new company per run.
+- Learn-list items pushed to `gap_log.py` with `--source company:<slug>`.
+- `fit-scorer` reads the comp band; below `preferences.comp_floor` → logistics factor capped at 40.
 
 **Safety:**
-- No login-walled scraping; LinkedIn stays URL-only.
-- Every claim in the dossier must cite a source URL; uncited claims are dropped.
-- Confidence label (`low|medium|high`) on the comp band based on source count and agreement.
+- No login-walled scraping.
+- Every dossier claim must cite a source URL; uncited claims dropped.
+- Confidence label on comp band based on source count + agreement.
 
-## 9.8. TUI integration
+### 9.8 TUI integration
 
-A separate terminal UI app (e.g., Textual / Bubble Tea / Ink — language doesn't matter) browses results and triggers Claude Code sessions on demand. The Claude Code side stays a producer + RPC target; the TUI is the consumer + driver.
+The TUI is a separate app (Textual / Bubble Tea / Ink). Claude Code is the producer; the TUI is the consumer + driver.
 
-### Contract
+**Contract — three artifacts:**
 
-The TUI never parses agent prose. Everything it reads is structured. Three artifacts form the contract:
+**(a) `data/index.json`** — full schema (one object per job in an array):
 
-1. **`data/index.json`** — current state of every job. Existing schema (§9.6) extended with TUI-relevant fields:
-   ```json
-   {
-     "job_id": "stripe-be-eng-7af",
-     "company": "Stripe",
-     "role": "Backend Eng",
-     "location": "Remote-US",
-     "score": 84,
-     "score_factors": {"skill":88,"experience":72,"domain":90,"seniority":80,"logistics":95},
-     "status": "prepared",
-     "tags": ["python","payments","remote-us"],
-     "paths": {
-       "jd":           "data/jobs/stripe-be-eng-7af/jd.md",
-       "parsed_jd":    "data/jobs/stripe-be-eng-7af/jd.parsed.json",
-       "resume_pdf":   "data/jobs/stripe-be-eng-7af/resume.pdf",
-       "resume_md":    "data/jobs/stripe-be-eng-7af/resume.md",
-       "ready":        "data/jobs/stripe-be-eng-7af/READY.md",
-       "referrals":    "data/referrals/stripe-be-eng-7af.json",
-       "dossier":      "data/company_research/stripe/dossier.md"
-     },
-     "apply_url": "https://...",
-     "discovered_at": "2026-05-02T08:14:00Z",
-     "updated_at":    "2026-05-02T09:02:00Z",
-     "fake_projects": [],
-     "gaps": ["kafka"]
-   }
-   ```
-   Atomic writes only (`reindex.py` writes to `index.json.tmp` then renames). The TUI watches this file.
+```json
+{
+  "job_id": "stripe-be-eng-7af",
+  "company": "Stripe",
+  "role": "Backend Eng",
+  "location": "Remote-US",
+  "score": 84,
+  "score_factors": {"skill":88,"experience":72,"domain":90,"seniority":80,"logistics":95},
+  "status": "prepared",
+  "tags": ["python","payments","remote-us"],
+  "paths": {
+    "jd":         "data/jobs/<id>/jd.md",
+    "parsed_jd":  "data/jobs/<id>/jd.parsed.json",
+    "resume_pdf": "data/jobs/<id>/resume.pdf",
+    "resume_md":  "data/jobs/<id>/resume.md",
+    "ready":      "data/jobs/<id>/READY.md",
+    "referrals":  "data/referrals/<id>.json",
+    "dossier":    "data/company_research/<slug>/dossier.md"
+  },
+  "apply_url": "https://...",
+  "discovered_at": "2026-05-02T08:14:00Z",
+  "updated_at":    "2026-05-02T09:02:00Z",
+  "fake_projects": [],
+  "gaps": ["kafka"]
+}
+```
 
-2. **`data/events.jsonl`** — append-only event stream, one JSON event per line, written by `scripts/emit_event.py`. Hooks and skills emit events at every meaningful state change so the TUI can update without re-reading the whole index. Event shape:
-   ```json
-   {"ts":"2026-05-02T09:02:00Z","kind":"job.scored","job_id":"…","data":{"score":84}}
-   ```
-   Event kinds: `job.discovered`, `job.scored`, `job.tailored`, `job.ready`, `job.status_changed`, `gap.bumped`, `gap.guide_written`, `dossier.written`, `digest.written`, `session.started`, `session.ended`. The TUI tails this file (the same way `tail -f` does) and updates its view incrementally.
+Atomic writes only via `reindex.py`.
 
-3. **`scripts/tui_bridge.py`** — a small RPC server (default: Unix domain socket at `data/tui/bridge.sock`, fallback HTTP on `127.0.0.1:7711`) that the TUI calls to *do* things. Method set is intentionally narrow:
+**(b) `data/events.jsonl`** — append-only, one event per line:
 
-   | Method | Args | Effect |
-   |---|---|---|
-   | `list_jobs` | filters: status / score / company / tag | returns rows from `index.json` (TUI can also read the file directly; this method exists for filter-server-side) |
-   | `open_apply_session` | `job_id`, `mode: "interactive" \| "headed-browser"` | spawns a new `claude` CLI session in a new terminal pane / pty, with starting prompt `/apply-to-job <job_id>`. Returns `session_id`. |
-   | `open_research_session` | `company`, `--refresh?` | spawns `/company-research <company>`. |
-   | `open_recall_session` | `query` | spawns `/recall <query>` for ad-hoc exploration. |
-   | `mark_status` | `job_id`, `status`, `note?` | writes a tracker row + emits `job.status_changed` (used when the user submits the application themselves and wants to record it). |
-   | `archive_job` | `job_id`, `reason` | sets status `archived`, hides from default views. |
-   | `tail_session` | `session_id` | streams stdout/stderr of an active Claude Code session over the same socket. |
-   | `stop_session` | `session_id` | sends SIGINT, then SIGTERM after grace. |
+```json
+{"ts":"2026-05-02T09:02:00Z","kind":"job.scored","job_id":"…","data":{"score":84}}
+```
 
-   The bridge is the *only* place that spawns Claude Code processes. It tracks them in `data/tui/sessions.json` so the TUI can list and re-attach across restarts.
+Event kinds: `job.discovered`, `job.scored`, `job.tailored`, `job.ready`, `job.status_changed`, `gap.bumped`, `gap.guide_written`, `dossier.written`, `digest.written`, `session.started`, `session.ended`.
 
-### How sessions get spawned
+`scripts/emit_event.py <kind> --job <id> --data '<json>'` — atomic append (open with `O_APPEND`).
 
-`open_apply_session` does roughly:
+**(c) `scripts/tui_bridge.py`** — RPC server on Unix domain socket `data/tui/bridge.sock` (HTTP fallback `127.0.0.1:7711`).
+
+| Method | Args | Effect |
+|---|---|---|
+| `list_jobs` | `{filters: {status?, score_min?, company?, tag?}}` | reads `index.json`, returns filtered rows |
+| `open_apply_session` | `{job_id, mode: "interactive"\|"headed-browser"}` | spawns Claude session; returns `session_id` |
+| `open_research_session` | `{company, refresh?}` | spawns `/company-research` |
+| `open_recall_session` | `{query}` | spawns `/recall <query>` |
+| `mark_status` | `{job_id, status, note?}` | tracker row + `job.status_changed` event |
+| `archive_job` | `{job_id, reason}` | sets status=archived |
+| `tail_session` | `{session_id}` | streams `data/tui/sessions/<id>.log` |
+| `stop_session` | `{session_id}` | SIGINT then SIGTERM after 5s |
+
+**Session spawning (`open_apply_session`):**
 ```
 claude --print=false \
        --cwd /Users/prithvij/Desktop/Development/jobs \
        --resume-or-new \
        "/apply-to-job <job_id>"
 ```
-Run inside a pty; stdout/stderr is captured to `data/tui/sessions/<session_id>.log` and also fanned out to any `tail_session` subscribers. The TUI typically opens a split pane with two views: the live session log on one side, the job's `READY.md` + resume preview on the other.
+Run in a pty; stdout/stderr → `data/tui/sessions/<session_id>.log` and fanned out to `tail_session` subscribers. Headed-browser mode sets `BROWSER_HEADLESS=0`.
 
-Headed-browser mode (`mode: "headed-browser"`) flips a single env var (`BROWSER_HEADLESS=0`) so the user can watch (and intervene in) the Playwright/`browser-use` portal traversal that the apply skill drives. Useful when an ATS form has a question Claude can't answer and needs the user to type it in.
+`data/tui/sessions.json` tracks `{session_id, pid, job_id, started_at, status}` so the TUI can re-attach across restarts.
 
-### What the TUI shows (reference design, app team's choice)
+**Why this design:**
+- Claude Code does not own the UI — it produces structured artifacts.
+- Append-only event log + atomic index → TUI can read naively.
+- All session spawns go through the bridge → auditable.
+- Auto-apply stays off; submission requires a keypress.
 
-- **List pane:** filterable table of jobs (score, company, role, status, age). Default sort: score desc, status `prepared` first.
-- **Detail pane:** TL;DR from dossier + score breakdown + `READY.md` + apply URL + referrer shortlist.
-- **Actions:** `a` apply (spawn session) · `r` research company · `R` refresh statuses · `m` mark status · `x` archive · `o` open resume PDF · `j/k` navigate.
-- **Live tail:** when a Claude Code session is active, its output streams in a dedicated tab.
+**Hooks that produce events** (in `.claude/settings.json`):
 
-### Why this design
+| Trigger | Event |
+|---|---|
+| `PostToolUse` Write `data/jobs/*/score.json` | `job.scored` |
+| `PostToolUse` Write `data/jobs/*/READY.md` | `job.ready` |
+| `PostToolUse` Write `data/jobs/*/resume.pdf` | `job.tailored` |
+| `PostToolUse` Write `data/company_research/*/dossier.md` | `dossier.written` |
+| `PostToolUse` Write `data/tracker.jsonl` | `job.status_changed` |
+| `Stop` on session spawned by `tui_bridge.py` | `session.ended` |
 
-- **Claude Code does not own the UI.** The orchestrator's job is to produce structured artifacts; rendering and interaction belong to the TUI. Decoupling means the TUI can be rewritten in any language without touching the agents.
-- **Append-only event log + atomic index** means the TUI can be naive about concurrency: read the file, tail the events, never lock.
-- **Explicit RPC for spawning sessions** keeps "what gets started, when, by whom" auditable. Nothing happens in the background that the user didn't click.
-- **Auto-apply stays off.** Every submission is gated by a human pressing a key. The apply session itself can be as autonomous as the user wants once they've kicked it off.
+The harness emits events; agents don't have to remember to.
 
-### Hooks that produce events
-
-Add to `.claude/settings.json`:
-- `PostToolUse` on Write to `data/jobs/*/score.json` → `emit_event.py job.scored`
-- `PostToolUse` on Write to `data/jobs/*/READY.md` → `emit_event.py job.ready`
-- `PostToolUse` on Write to `data/jobs/*/resume.pdf` → `emit_event.py job.tailored`
-- `PostToolUse` on Write to `data/company_research/*/dossier.md` → `emit_event.py dossier.written`
-- `PostToolUse` on Write to `data/tracker.jsonl` → `emit_event.py job.status_changed`
-- `Stop` on any session spawned by `tui_bridge.py` → `emit_event.py session.ended`
-
-The TUI never depends on Claude remembering to emit anything; the harness does it.
+---
 
 ## 10. Tracker
 
-`tracker.jsonl` rows:
+`data/tracker.jsonl` rows (append-only; latest row per `job_id` wins):
+
 ```json
 {"job_id":"acme-be-eng-7af","company":"Acme","role":"Backend Eng",
- "status":"prepared|submitted|screen|onsite|offer|rejected|ghosted",
- "auto_applied":false,"applied_at":null,"last_checked":"...",
+ "status":"prepared|submitted|screen|onsite|offer|rejected|ghosted|archived",
+ "auto_applied":false,"applied_at":null,"last_checked":"2026-05-02T09:00Z",
  "portal_url":"...","resume_pdf":"data/jobs/.../resume.pdf","notes":"..."}
 ```
-`status-tracker` updates `last_checked` and `status` by visiting portals or scanning Gmail (via the available Gmail MCP, with explicit user opt-in in `preferences.yaml`).
+
+`scripts/tracker.py`:
+- `append <job_id> <field=value>...` — writes a new row merging with the last row for that id.
+- `latest <job_id>` — returns the most recent row.
+- `open_rows()` — yields rows where status ∈ {prepared, submitted, screen, onsite}.
+
+`status-tracker` agent:
+1. Reads `tracker.py open_rows`.
+2. Groups by portal type (greenhouse/lever/ashby/email).
+3. For ATS portals: prefer `scripts/portals/<company>.py` (Playwright); fallback to `browser-use` skill on drift, then re-record (see §14).
+4. For email: if `preferences.gmail_enabled`, use `mcp__claude_ai_Gmail__*` to scan unread + recent 7d for company keywords; classify status by subject regex (`/interview|onsite|reject|offer/i`).
+5. Update `tracker.py append <id> status=… last_checked=…`.
+
+---
 
 ## 11. Scheduling
 
-Use the `schedule` skill (or `loop`) to register two routines:
+Two routines registered via the `schedule` skill (or `loop`):
 
-- **`jobs-discover`** — every 12h: `/find-jobs` then digest.
-- **`jobs-status`** — daily: `/refresh-statuses`.
+| Name | Cadence | Action |
+|---|---|---|
+| `jobs-discover` | every 12h | `/jobs-cycle` (find + score + tailor + ready) |
+| `jobs-status` | daily 09:00 local | `/refresh-statuses` |
 
-Both write a one-screen digest to `data/digests/YYYY-MM-DD-HH.md`. No auto-submission.
+Each writes a one-screen digest to `data/digests/YYYY-MM-DD-HH.md` via `scripts/print_digest.py`:
+
+```markdown
+# Jobs digest — 2026-05-02 09:00
+- New: 4 jobs scored ≥70 (links)
+- Prepared: 3 awaiting your review (TUI: press `a`)
+- Status changes: 2 (Acme → screen, Linear → rejected)
+- New dossiers: Stripe, Linear
+- New gap guide: kafka (3 jobs hit it)
+```
+
+No auto-submission ever.
+
+`READY.md` template:
+
+```markdown
+# READY — <company> — <role> (<job_id>)
+score: <composite> · prepared: <ts> · fake_projects_pending: <n>
+
+## Apply URL
+<url>
+
+## Resume
+data/jobs/<id>/resume.pdf
+
+## Recommended referrers
+- <region>: <linkedin url>
+
+## Answers to paste
+- visa: <profile.answers.visa>
+- comp expectation: …
+
+## Gaps flagged
+- <gap> (see data/gaps/guides/<gap>.md if present)
+
+## Fake projects referenced (BUILD BEFORE SEND)
+- <slug> — data/fake_projects/<slug>/PLAN.md — est <hours>h
+```
+
+---
 
 ## 12. Hooks & settings
 
-`.claude/settings.json` is the only thing that has to live under `.claude/` — Claude Code reads hooks/permissions/env exclusively from there. Agents, skills, and commands are pointed at the top-level folders via settings:
+`.claude/settings.json` is the **only** file under `.claude/`. Everything else is registered via paths.
 
 ```json
 {
-  "agents": { "path": ["./agents"] },
-  "skills": { "path": ["./skills"] },
+  "agents":   { "path": ["./agents"] },
+  "skills":   { "path": ["./skills"] },
   "commands": { "path": ["./commands"] },
   "hooks": {
     "PostToolUse": [
       { "matcher": "Write", "pathGlob": "data/jobs/*/gaps.json",
-        "command": "python scripts/gap_log.py $CLAUDE_FILE_PATH" }
+        "command": "python scripts/gap_log.py bump-from-file $CLAUDE_FILE_PATH" },
+      { "matcher": "Write", "pathGlob": "data/jobs/*/score.json",
+        "command": "python scripts/reindex.py && python scripts/emit_event.py job.scored --path $CLAUDE_FILE_PATH" },
+      { "matcher": "Write", "pathGlob": "data/jobs/*/READY.md",
+        "command": "python scripts/emit_event.py job.ready --path $CLAUDE_FILE_PATH" },
+      { "matcher": "Write", "pathGlob": "data/jobs/*/resume.pdf",
+        "command": "python scripts/emit_event.py job.tailored --path $CLAUDE_FILE_PATH" },
+      { "matcher": "Write", "pathGlob": "data/company_research/*/dossier.md",
+        "command": "python scripts/emit_event.py dossier.written --path $CLAUDE_FILE_PATH" },
+      { "matcher": "Write", "pathGlob": "data/tracker.jsonl",
+        "command": "python scripts/reindex.py && python scripts/emit_event.py job.status_changed --path $CLAUDE_FILE_PATH" }
     ],
-    "Stop": [{ "command": "python scripts/print_digest.py" }]
+    "Stop": [
+      { "command": "python scripts/print_digest.py --on-stop" }
+    ]
   },
   "permissions": {
-    "allow": ["Bash(python scripts/*)", "Bash(git *)", "Bash(pandoc *)", "Bash(typst *)"]
+    "allow": [
+      "Bash(python scripts/*)",
+      "Bash(git *)",
+      "Bash(typst *)",
+      "Bash(pandoc *)",
+      "Bash(pdftotext *)"
+    ]
+  },
+  "env": {
+    "BROWSER_HEADLESS": "1"
   }
 }
 ```
 
-(Exact key names verified at build time — the principle is: keep `settings.json` in `.claude/`, keep everything else out.)
+(Exact key names verified against Claude Code docs at build time; the principle — settings.json under .claude/, everything else top-level — is firm.)
 
-## 13. Build order
+---
 
-1. **Profile + sources scaffolding** — `profile/*.yaml`, one source in `search_targets.yaml`, `scripts/job_id.py`, `scripts/tracker.py`.
-2. **Single-job happy path** — `jd-reviewer`, `fit-scorer`, `/score-cv` skill. Validate on 3 hand-picked JDs.
-3. **Resume tailoring** — `resume-tailor`, `render_resume.py`, fake-project plan generator.
-4. **Discovery** — `job-scout` + first 2 fetcher modules (Greenhouse, Lever cover ~60% of startups).
-5. **Referrals** — `referral-finder` + `linkedin_search.py`.
-6. **Gap loop** — `gap_log.py` hook + `gap-analyst` agent + threshold trigger.
-7. **Company research** — `company-researcher` agent + `/company-research` skill, dossier template, learn-list → gap-log integration. Built before tracker so `fit-scorer` can use the comp band on real runs.
-8. **Tracker + status** — `status-tracker`, Gmail MCP wiring (opt-in).
-9. **TUI integration** — `emit_event.py`, hook wiring, `tui_bridge.py` RPC + session pty management. Auto-apply remains disabled.
-10. **Schedules** — register `jobs-discover` and `jobs-status`.
-11. **Recall** — `reindex.py` hook, `/recall` skill, `latest_resume.pdf` symlink.
-12. **Polish** — digest formatter, READY.md template, CLAUDE.md guardrails.
+## 13. Build order (sequenced milestones)
+
+Each milestone is shippable on its own.
+
+| # | Milestone | Deliverable | Validation |
+|---|---|---|---|
+| 1 | Profile + sources scaffolding | `profile/*.yaml`, 1 entry in `search_targets.yaml`, `scripts/job_id.py`, `scripts/tracker.py` | `tracker.py append` round-trips |
+| 2 | Single-job happy path | `jd-reviewer`, `fit-scorer`, `/score-cv` | 3 hand-picked JDs score within ±5 of expected |
+| 3 | Resume tailoring | `resume-tailor`, `render_resume.py`, fake-project plan generator | PDF renders; `pdftotext` contains all `must_have` keywords |
+| 4 | Discovery | `job-scout` + Greenhouse + Lever fetchers | dedupe rate >95% over 2 runs |
+| 5 | Referrals | `referral-finder` + `linkedin_search.py` | 5+ candidates across ≥2 buckets for a real company |
+| 6 | Gap loop | `gap_log.py` hook + `gap-analyst` + threshold trigger | 3 fake bumps trigger guide write |
+| 7 | Company research | `company-researcher` + `/company-research` + dossier template + learn-list → gap-log integration | dossier produced for Stripe; comp band cited from ≥2 sources |
+| 8 | Tracker + status | `status-tracker`, optional Gmail MCP | `last_checked` updates on a real submitted app |
+| 9 | TUI integration | `emit_event.py`, hooks wired, `tui_bridge.py` RPC + pty mgmt | external TUI can call `list_jobs` + `open_apply_session` |
+| 10 | Schedules | `jobs-discover` + `jobs-status` registered | digest written on cadence |
+| 11 | Recall | `reindex.py` hook + `/recall` skill + symlinks | `/recall stripe` returns all Stripe jobs in <500ms |
+| 12 | Polish | digest formatter, READY.md template, CLAUDE.md guardrails | end-to-end `/jobs-cycle` clean run |
+
+Auto-apply (§9.5) is **explicitly out of v1**. Revisit only after milestone 12 is stable for ≥2 weeks.
+
+---
 
 ## 14. Tooling
 
+### 14.1 Browser & navigation — two-tier
 
-### Browser & navigation
+1. **First visit / unknown portal** → `browser-use` skill. Goal-driven, survives layout changes, no script needed. Slow + token-heavy but zero setup.
+2. **Recording step** → `script-recorder` agent watches the browser-use trace (DOM selectors, clicks, waits) and emits `scripts/portals/<company>.py` (Playwright) plus a DOM fixture for drift detection.
+3. **Subsequent visits** → Playwright headless. Cheap, deterministic, fast.
+4. **Drift detection** → Playwright failure (selector miss / timeout) → `status-tracker` falls back to `browser-use`, then re-records. Self-healing.
 
-Two-tier strategy — `browser-use` explores, Playwright executes:
+Headless by default (`BROWSER_HEADLESS=1`); headed only during recording or when TUI requests `mode: "headed-browser"`. For sites that block headless: persistent profile + `xvfb`.
 
-1. **First visit / unknown portal** → `browser-use` skill. Goal-driven ("find the application status on this page"), survives layout changes, no script to write. Slower and token-heavy, but zero setup.
-2. **Recording step** → after a successful `browser-use` run, a `script-recorder` agent watches the trace (DOM selectors, clicks, waits the agent used) and emits a Playwright script to `scripts/portals/<company>.py`. Stored alongside a fixture of the expected DOM so we can detect drift.
-3. **Subsequent visits** → Playwright runs headless on cron. Cheap, deterministic, fast.
-4. **Drift detection** → if the Playwright script fails (selector miss, timeout), `status-tracker` falls back to `browser-use` for that portal, then re-records the script. Self-healing without manual maintenance.
+Static job boards (Greenhouse, Lever, Ashby) expose JSON — fetchers in `scripts/fetchers/` use plain `requests`, never a browser.
 
-Headless by default for cron; headed only during initial recording so the user can sanity-check. For sites that block headless (some ATS, LinkedIn), use Playwright with a persistent profile + `xvfb`-style virtual display.
+### 14.2 PDF rendering
 
-Static job boards (Greenhouse, Lever, Ashby) expose JSON — skip the browser entirely and use `requests`.
+- **Engine:** Typst (single binary, ms-fast, ATS-clean tagged PDFs).
+- **Template:** `basic-resume` from Typst Universe, imported in `profile/resume_templates/main.typ`:
+  ```typst
+  #import "@preview/basic-resume:0.2.8": *
+  ```
+  Pin the version. The package exposes `#edu`, `#work`, `#project`, `#extracurriculars`.
+- **Pipeline:** `resume-tailor` writes `resume.json` (schema in §7). `render_resume.py`:
+  1. Load `resume.json`.
+  2. Render `main.typ` with the JSON injected as Typst variables.
+  3. Run `typst compile main.typ resume.pdf`.
+  4. **ATS validation gate:** run `pdftotext resume.pdf -` and assert (a) every `jd.parsed.must_have` keyword appears (case-insensitive) and (b) section order matches the JSON. Failure → write `data/jobs/<id>/render_error.md` and abort the apply flow.
+- **Templates dir:** `profile/resume_templates/main.typ`. Typst's package manager fetches `basic-resume` on first run.
+- **Fallback:** RenderCV (LaTeX) only if Typst is unavailable; same JSON input.
 
-### PDF rendering
+### 14.3 Email status (opt-in)
 
-- **Engine:** Typst — single binary, ms-fast, produces ATS-clean tagged PDFs (text extracts cleanly via `pdftotext`).
-- **Template:** [`basic-resume`](https://typst.app/universe/package/basic-resume) from Typst Universe. Imported via `#import "@preview/basic-resume:0.2.8": *` (pin the version in `profile/resume_templates/main.typ`). It already exposes the section helpers we need: `#edu`, `#work`, `#project`, `#extracurriculars`, plus a header with name/contact slots.
-- **How tailoring fits the template:** `resume-tailor` does *not* generate Typst from scratch. It produces a structured `data/jobs/<id>/resume.json` (header, skills, ordered work bullets, ordered projects, education) — `render_resume.py` injects that JSON into a thin Typst wrapper that `#import`s `basic-resume` and emits `resume.pdf`. Keeping data and presentation separate means template upgrades don't break tailored content, and the same JSON can render to other templates later.
-- **ATS validation gate:** after each render, `render_resume.py` runs `pdftotext resume.pdf -` and checks that (a) all required JD keywords from `jd.parsed.json` are present in the extracted text and (b) section order matches the source JSON. Failure aborts the apply flow and writes `data/jobs/<id>/render_error.md`.
-- **Templates dir:** `profile/resume_templates/` holds the Typst wrapper(s); the package itself is fetched on first run via Typst's package manager (no vendoring needed).
-- **Fallback:** RenderCV (LaTeX-based, ATS-tuned) only if Typst is unavailable on the host — same JSON input, different renderer.
+`mcp__claude_ai_Gmail__*` tools, gated by `preferences.yaml: gmail_enabled: true`. Off by default.
 
-### Email status (opt-in)
+### 14.4 LinkedIn
 
-`mcp__claude_ai_Gmail__*` tools, gated by `preferences.yaml: gmail_enabled: true`.
+URL generation only — no automation, no scraping. Stays within ToS, avoids account risk.
 
-### LinkedIn
-
-URL generation only — no automation or scraping. Stays within ToS and avoids account risk.
+---
 
 ## 15. Open decisions for the user
 
-- **Auto-submit?** **Disabled in v1.** All applies go through the TUI → `open_apply_session` RPC, which spawns an interactive Claude Code session the user supervises. Re-enable later only after the recorded-Playwright library is mature.
-- **TUI transport:** Unix socket (default) vs. localhost HTTP. Socket is simpler and avoids port conflicts; HTTP is easier to debug with `curl`.
-- **TUI language/framework:** out of scope for this plan, but the contract (§9.8) is language-agnostic. Reasonable picks: Textual (Python, sits next to the scripts), Bubble Tea (Go, fast), Ratatui (Rust).
-- **Gmail MCP for status?** Off by default; needs explicit opt-in.
-- **Resume renderer:** Typst (recommended, faster) vs. Pandoc/LaTeX.
-- **Gap threshold:** default 3 — raise if noisy.
-- **Fit-score threshold:** default 70 — tune after first week.
+- **Auto-submit?** **Disabled in v1.** All applies go through the TUI → `open_apply_session`. Revisit after milestone 12 stable for ≥2 weeks.
+- **TUI transport:** Unix socket (default) vs. localhost HTTP. Socket is simpler; HTTP is easier to debug with `curl`.
+- **TUI language/framework:** out of scope. Contract in §9.8 is language-agnostic. Reasonable picks: Textual (Python, sits next to scripts), Bubble Tea (Go), Ratatui (Rust).
+- **Gmail MCP for status?** Off by default; needs explicit opt-in in `preferences.yaml`.
+- **Resume renderer:** Typst (recommended) vs. Pandoc/LaTeX.
+- **Gap threshold:** default 3 — raise if guides feel noisy.
+- **Fit-score threshold:** default 70 — tune after first week of real runs.
+
+---
+
+## 16. CLAUDE.md guardrails (orchestrator-facing)
+
+The project's `CLAUDE.md` should encode the non-obvious rules the orchestrator must respect every run:
+
+- **Never fabricate employment history.** Fake projects are allowed only with a matching build plan, and `READY.md` must say "build first" if any fake project is referenced.
+- **Atomic writes for `index.json` only via `reindex.py`.** Agents must not write `index.json` directly.
+- **All tracker mutations go through `scripts/tracker.py`.** Never edit `tracker.jsonl` by hand.
+- **All event emissions go through `scripts/emit_event.py`.** Don't append to `events.jsonl` directly.
+- **No login-walled scraping.** LinkedIn = URL generation only. ATS portals = user-supervised browser sessions only.
+- **Auto-apply is off in v1.** If an agent finds itself about to submit an application, stop and write `READY.md` instead.
+- **Cite every dossier claim.** Drop uncited claims; never paraphrase a comp band without ≥2 agreeing sources.
+- **Settings live in `.claude/settings.json` only.** Anything else under `.claude/` is a bug.
