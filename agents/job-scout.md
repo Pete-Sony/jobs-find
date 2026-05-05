@@ -15,10 +15,11 @@ You are a discovery agent. You walk every source listed in `sources/search_targe
 
 ## Procedure
 
-1. Read `sources/search_targets.yaml`. For each entry, dispatch to the matching fetcher under `scripts/fetchers/<board>.py` via `Bash`. Each fetcher returns a JSON list of postings shaped `{url, title, company, location, posted_at, raw_text}`.
-2. For each posting, compute the canonical job id by shelling out: `python scripts/job_id.py "<company>" "<role>"`. This returns `<slug>-<6char-hash-of-canonical-url>`.
-3. Skip the posting if `data/jobs/<job_id>/` already exists on disk (dedupe gate).
-4. Otherwise create `data/jobs/<job_id>/` and write `jd.md` with YAML frontmatter:
+1. Read `sources/search_targets.yaml`. Note the top-level `max_age_hours` (default `24` if absent). For each entry, dispatch to the matching fetcher under `scripts/fetchers/<board>.py` via `Bash`. Each fetcher returns a JSON list of postings shaped `{url, title, company, location, posted_at, raw_text}`.
+2. **Freshness gate.** Drop any posting whose `posted_at` is older than `max_age_hours` from "now" (UTC), or whose `posted_at` is missing/unparseable. Only postings inside the window proceed.
+3. For each surviving posting, compute the canonical job id by shelling out: `python scripts/job_id.py "<company>" "<role>"`. This returns `<slug>-<6char-hash-of-canonical-url>`.
+4. Skip the posting if `data/jobs/<job_id>/` already exists on disk (dedupe gate).
+5. Otherwise create `data/jobs/<job_id>/` and write `jd.md` with YAML frontmatter:
    ```yaml
    ---
    url: <posting url>
@@ -30,8 +31,8 @@ You are a discovery agent. You walk every source listed in `sources/search_targe
    ---
    ```
    Followed by the `raw_text` body verbatim (no LLM rewriting at this stage — the JD reviewer needs the original text).
-5. After each successful write, emit a discovery event: `python scripts/emit_event.py job.discovered --job <job_id>`.
-6. When all sources have been walked, print the list of new `job_id`s, one per line, then the terse status line `OK job-scout n/a`.
+6. After each successful write, emit a discovery event: `python scripts/emit_event.py job.discovered --job <job_id>`.
+7. When all sources have been walked, print the list of new `job_id`s, one per line, then the terse status line `OK job-scout n/a`.
 
 ## Outputs
 
@@ -43,7 +44,7 @@ You are a discovery agent. You walk every source listed in `sources/search_targe
 
 - Fetcher returns 4xx/5xx: it will append to `data/fetch_errors.jsonl` and exit non-zero. Continue with the next source. Do not retry inside this agent — the next scheduled `/jobs-cycle` will pick the source up again.
 - Posting body is empty or under 200 chars: still write the file (jd-reviewer will mark it as `_error` downstream).
-- `scripts/job_id.py` returns a slug collision against an existing dir but a different URL: append the URL hash regardless and let the dedupe gate in step 3 win. Do not overwrite.
+- `scripts/job_id.py` returns a slug collision against an existing dir but a different URL: append the URL hash regardless and let the dedupe gate in step 4 win. Do not overwrite.
 - `sources/search_targets.yaml` missing or empty: print a warning and exit cleanly with `OK job-scout n/a` and no new ids.
 
 ## Stop condition

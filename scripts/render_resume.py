@@ -233,10 +233,15 @@ def render(job_id: str, validate: bool = True) -> int:
         print(msg, file=sys.stderr)
         return 4
 
+    # Typst resolves string paths in `json()` against --root (default: template
+    # dir). Pass --root=REPO_ROOT and a leading-slash project-relative path so
+    # the template's `json(resume-path)` finds the file.
+    rel_resume = "/" + str(resume_json_path.resolve().relative_to(REPO_ROOT))
     cmd = [
         "typst",
         "compile",
-        f"--input=resume={resume_json_path.resolve()}",
+        f"--root={REPO_ROOT}",
+        f"--input=resume={rel_resume}",
         str(template_path),
         str(pdf_path),
     ]

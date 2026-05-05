@@ -2,41 +2,315 @@
 # scripts/fetchers/<board>.py.
 #
 # Required fields:
-#   board:    one of {greenhouse, lever, ashby}
+#   board:    one of {greenhouse, lever, ashby, amazon}
 #   company:  human-readable company name (used in jd.md frontmatter + job_id)
 #   slug:     board-specific company slug (URL path component)
+#             For board=amazon, use `query` instead (base_query string).
 #
 # Optional filters applied after fetch:
 #   keywords:  list of substrings; OR-match against role title (case-insensitive)
 #   locations: list of substrings; OR-match against location field
+#
+# Global discovery window:
+#   max_age_hours: only postings whose `posted_at` is within this many hours
+#   of "now" are kept. Defaults to 24. Postings without a parseable
+#   `posted_at` are dropped (job-scout will not guess freshness).
+
+max_age_hours: 72
+
+# Targets are India-focused. Role focus: software engineer + AI/ML engineer,
+# <2 YoE. Location filters bias toward Bangalore, Hyderabad, Pune, Delhi NCR,
+# Mumbai, Chennai, and India-remote.
+
+_role_keywords: &role_keywords
+  - software engineer
+  - software development engineer
+  - sde
+  - backend engineer
+  - full stack
+  - fullstack
+  - ai engineer
+  - ml engineer
+  - machine learning engineer
+  - applied ai
+  - applied scientist
+  - associate engineer
+  - junior engineer
+  - new grad
+
+_india_locations: &india_locations
+  - bangalore
+  - bengaluru
+  - hyderabad
+  - pune
+  - gurgaon
+  - gurugram
+  - noida
+  - delhi
+  - mumbai
+  - chennai
+  - india
+  - remote - india
 
 targets:
+  # --- Greenhouse (India + global cos with India offices) ---
+  - board: greenhouse
+    company: Razorpay
+    slug: razorpay
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Postman
+    slug: postman
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Zomato
+    slug: zomato
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Swiggy
+    slug: swiggy
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Flipkart
+    slug: flipkart
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Atlassian
+    slug: atlassian
+    keywords: *role_keywords
+    locations: *india_locations
+
   - board: greenhouse
     company: Stripe
     slug: stripe
-    keywords:
-      - backend
-      - infrastructure
-      - platform
-    locations:
-      - remote
-      - san francisco
-      - new york
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Airbnb
+    slug: airbnb
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # Added from Companies-Shared.xlsx (Referral: Yes/Obtainable)
+  - board: greenhouse
+    company: Armada
+    slug: armada
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Lincoln International
+    slug: lincolninternational
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: greenhouse
+    company: Mitsogo
+    slug: mitsogoinc
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # --- Lever ---
+  - board: lever
+    company: Cred
+    slug: cred
+    keywords: *role_keywords
+    locations: *india_locations
 
   - board: lever
-    company: Ramp
-    slug: ramp
-    keywords:
-      - software engineer
-      - backend
-    locations:
-      - remote
-      - new york
+    company: Meesho
+    slug: meesho
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: lever
+    company: Groww
+    slug: groww
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # --- Ashby ---
+  - board: ashby
+    company: Sarvam AI
+    slug: sarvam
+    keywords: *role_keywords
+    locations: *india_locations
 
   - board: ashby
-    company: Linear
-    slug: linear
+    company: Hyperbound
+    slug: hyperbound
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: ashby
+    company: Fi Money
+    slug: fi
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # --- Amazon (India sites) ---
+  - board: amazon
+    company: Amazon
+    query: software
+    result_limit: 100
     keywords:
+      - software
       - engineer
-    locations:
-      - remote
+      - sde
+      - sde i
+      - applied scientist
+      - machine learning
+    locations: *india_locations
+
+  # --- Workday (referral-yes companies from Companies-Shared.xlsx) ---
+  # Workday tenants: <host>.<pod>.myworkdayjobs.com/<tenant>
+  - board: workday
+    company: Adobe
+    host: adobe
+    pod: wd5
+    tenant: external_experienced
+    result_limit: 100
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: workday
+    company: Target
+    host: target
+    pod: wd5
+    tenant: targetcareers
+    result_limit: 100
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: workday
+    company: Visa
+    host: visa
+    pod: wd5
+    tenant: Visa
+    result_limit: 200
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: workday
+    company: Amadeus
+    host: amadeus
+    pod: wd502
+    tenant: jobs
+    result_limit: 200
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: workday
+    company: Deloitte (Ireland)
+    host: deloitteie
+    pod: wd3
+    tenant: experienced_professionals
+    result_limit: 100
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: workday
+    company: Analog Devices
+    host: analogdevices
+    pod: wd1
+    tenant: External
+    result_limit: 200
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # --- Oracle Recruiting Cloud ---
+  - board: oracle_orc
+    company: Oracle
+    host: eeho
+    region: us2
+    site: CX_45001
+    result_limit: 500
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: oracle_orc
+    company: Texas Instruments
+    host: edbz
+    region: us2
+    site: CX
+    result_limit: 500
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # --- Workable ---
+  - board: workable
+    company: Exponent Energy
+    slug: exponent-energy
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # --- SmartRecruiters (referral-yes companies from Companies-Shared.xlsx) ---
+  - board: smartrecruiters
+    company: Bosch
+    slug: BoschGroup
+    result_limit: 200
+    keywords: *role_keywords
+    locations: *india_locations
+
+  - board: smartrecruiters
+    company: Arista
+    slug: aristanetworks
+    result_limit: 200
+    keywords: *role_keywords
+    locations: *india_locations
+
+  # ---------------------------------------------------------------------
+  # Referral-yes/obtainable companies from Companies-Shared.xlsx that
+  # still need board-discovery work. Each runs on an ATS we don't yet
+  # have a tenant triple / fetcher for. Probed via greenhouse, lever,
+  # ashby, smartrecruiters, recruitee, workable APIs and via a scrape
+  # of their careers landing page; none yielded a working public
+  # JSON endpoint.
+  #
+  # SAP SuccessFactors — needs new fetcher (career.successfactors.com):
+  #   Allianz, EY (careers.ey.com), Reliance Industries (careers.ril.com),
+  #   Infosys (digitalcareers.infosys.com), Air India,
+  #   Jaguar Land Rover (career5.successfactors.eu, code C0001130632P)
+  #
+  # Oracle Taleo — needs new fetcher:
+  #   Schneider Electric (schneiderele.taleo.net),
+  #   EY (legacy ey.taleo.net)
+  #
+  # Avature — Bain & Company (careers.bain.com)
+  # Eightfold AI — Microsoft (private tenant, blocks public reads)
+  # Darwinbox — Ather Energy (atherenergy.darwinbox.in)
+  # Zoho Recruit — KeyValue (keyvalue.zohorecruit.in, HTML-only listing),
+  #                Carestack (carestack.zohorecruit.com, HTML-only listing)
+  #
+  # Custom in-house — Goldman Sachs (higher.gs.com), UST (ust.com/en/jobsearch),
+  #                   TCS (ibegin.tcs.com / nextstep.tcsapps.com),
+  #                   Deloitte US (apply.deloitte.com — Taleo),
+  #                   Google, Apple, IBM, Cred (greenhouse slug retired),
+  #                   Juspay, Ookla, Sedai, ColorTokens, Dynolt,
+  #                   OnMobile, QBurst, Pay3, StrollBy, CornerCart, ISRO
+  #
+  # Oracle Recruiting Cloud — needs a fetcher for fa.<region>.oraclecloud.com:
+  #   Oracle (eeho.fa.us2), Texas Instruments (edbz.fa.us2)
+  #
+  # Eightfold AI — Microsoft (app.eightfold.ai)
+  # Workable — Exponent Energy (apply.workable.com/exponent-energy)
+  # Zoho Recruit — Carestack (carestack.zohorecruit.com)
+  # SuccessFactors — Air India (career10.successfactors.com)
+  #
+  # Custom / no public JSON found:
+  #   Google, Apple, IBM, Analog Devices, Cred (career site is custom;
+  #   the boards.greenhouse.io/cred slug has been retired),
+  #   Juspay, Ookla, Sedai, ColorTokens, KeyValue, Dynolt, OnMobile,
+  #   QBurst, Ather Energy, Pay3, Cashflowy, StrollBy, CornerCart, ISRO
+  # ---------------------------------------------------------------------

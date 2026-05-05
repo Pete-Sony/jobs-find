@@ -18,15 +18,22 @@ from __future__ import annotations
 # bare name lookups.
 try:
     from .posting import Posting
-    from . import greenhouse, lever, ashby
+    from . import (greenhouse, lever, ashby, amazon, workday,
+                   smartrecruiters, oracle_orc, workable)
 except ImportError:  # pragma: no cover - exercised only in odd sys.path setups
     from posting import Posting  # type: ignore
-    import greenhouse, lever, ashby  # type: ignore
+    import greenhouse, lever, ashby, amazon, workday  # type: ignore
+    import smartrecruiters, oracle_orc, workable  # type: ignore
 
 _BOARDS = {
     "greenhouse": greenhouse.fetch,
     "lever": lever.fetch,
     "ashby": ashby.fetch,
+    "amazon": amazon.fetch,
+    "workday": workday.fetch,
+    "smartrecruiters": smartrecruiters.fetch,
+    "oracle_orc": oracle_orc.fetch,
+    "workable": workable.fetch,
 }
 
 
